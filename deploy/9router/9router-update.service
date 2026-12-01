@@ -1,0 +1,9 @@
+[Unit]
+Description=Update 9router to the latest release and prune old versions
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/share/pnpm/bin:/home/aminkeren/.nvm/versions/node/v24.15.0/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PNPM_HOME=%h/.local/share/pnpm
+ExecStart=%h/.local/bin/9router-update
+TimeoutStartSec=15min

@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly check of the models in 9router combos
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

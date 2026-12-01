@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new 9router release
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=6h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

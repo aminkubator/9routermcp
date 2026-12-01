@@ -1,0 +1,20 @@
+# 9router as a systemd USER service: runs at boot without a desktop login
+# (needs: loginctl enable-linger $USER). Always starts the newest version pnpm
+# installed, because the pnpm shim points at the current install.
+# Do not use the dashboard "Update" button: its npm-based updater relaunches
+# 9router outside this service. Updates come from 9router-update.timer.
+[Unit]
+Description=9router AI proxy
+After=network-online.target
+
+[Service]
+# shortcut: node path is pinned to the nvm version; edit it after "nvm install" of a new default node.
+Environment=PATH=%h/.local/share/pnpm/bin:/home/aminkeren/.nvm/versions/node/v24.15.0/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PNPM_HOME=%h/.local/share/pnpm
+# --tray keeps the launcher in the foreground; without a desktop the tray icon is skipped.
+ExecStart=%h/.local/share/pnpm/bin/9router --tray --skip-update --no-browser --log
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

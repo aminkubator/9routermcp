@@ -1,0 +1,6 @@
+/9routermcp
+*.jsonl
+.env
+*.pem
+*.key
+/dist

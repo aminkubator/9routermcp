@@ -1,0 +1,12 @@
+# One run of the combo check: every combo keeps only models that answer now;
+# models that work again (quota reset) come back. Installed with
+# 9routermcp-combos.timer next to 9routermcp.service (same env file).
+[Unit]
+Description=Keep 9router combos limited to working models
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/9routermcp/9routermcp.env
+ExecStart=%h/.local/bin/9routermcp maintain-combos
+TimeoutStartSec=10min

@@ -1,0 +1,18 @@
+# systemd USER service, as the same user that runs 9router (needs ~/.9router).
+#   mkdir -p ~/.config/9routermcp ~/.config/systemd/user
+#   cp deploy/9routermcp.env.example ~/.config/9routermcp/9routermcp.env && chmod 600 ~/.config/9routermcp/9routermcp.env
+#   cp deploy/9routermcp.service ~/.config/systemd/user/ && install -m755 9routermcp ~/.local/bin/
+#   systemctl --user daemon-reload && systemctl --user enable --now 9routermcp
+#   loginctl enable-linger $USER     # keep it running when you are logged out
+[Unit]
+Description=9routermcp - MCP server to manage the 9router AI proxy
+After=network-online.target docker.service
+
+[Service]
+EnvironmentFile=%h/.config/9routermcp/9routermcp.env
+ExecStart=%h/.local/bin/9routermcp serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
