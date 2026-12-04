@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -76,7 +77,8 @@ type activeModelsOut struct {
 	Cooldowns     []cooldown          `json:"cooldowns,omitempty" jsonschema:"models or connections locked after errors (only with cooldowns=true)"`
 }
 
-type modelCountsOut struct {
+// Counts is the model_counts answer, also shown by the web UI.
+type Counts struct {
 	CheckedAt string            `json:"checked_at,omitempty" jsonschema:"time of the last hourly check (UTC); empty = never ran"`
 	Combos    int               `json:"combos"`
 	Providers map[string][2]int `json:"providers" jsonschema:"provider alias -> [served now, working at last check]"`
@@ -227,44 +229,9 @@ func addModelTools(s *mcp.Server, d Deps) {
 		Name:        "model_counts",
 		Description: "Connected providers (with names): models served now and models that passed the last hourly check, plus active connections serving no model. One call answers 'which providers / how many valid models'; no need for provider_list or active_models.",
 		Annotations: readOnly(),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, modelCountsOut, error) {
-		served, err := d.activeModels(ctx)
-		if err != nil {
-			return nil, modelCountsOut{}, err
-		}
-		var last lastCheck
-		if b, err := os.ReadFile(filepath.Join(d.StateDir, lastCheckFile)); err == nil {
-			_ = json.Unmarshal(b, &last) // missing or bad file: no working counts
-		}
-		out := modelCountsOut{CheckedAt: last.CheckedAt, Providers: map[string][2]int{}, Names: map[string]string{}}
-		names, aliasOf := d.providerNames(ctx)
-		for _, m := range served {
-			if m.OwnedBy == "combo" {
-				out.Combos++
-				continue
-			}
-			if n := names[m.OwnedBy]; n != "" && n != m.OwnedBy {
-				out.Names[m.OwnedBy] = n
-			}
-			c := out.Providers[m.OwnedBy]
-			c[0]++
-			c[1] = last.Working[m.OwnedBy]
-			out.Providers[m.OwnedBy] = c
-			if last.Tested[m.OwnedBy] == 0 && !slices.Contains(out.Unchecked, m.OwnedBy) {
-				out.Unchecked = append(out.Unchecked, m.OwnedBy)
-			}
-		}
-		conns, err := d.connections(ctx)
-		if err != nil {
-			return nil, out, err
-		}
-		for _, c := range conns {
-			alias := cmp.Or(aliasOf[c.Provider], c.Provider)
-			if _, served := out.Providers[alias]; c.active() && !served && !slices.Contains(out.NoModels, c.Provider) {
-				out.NoModels = append(out.NoModels, c.Provider)
-			}
-		}
-		return nil, out, nil
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, Counts, error) {
+		out, err := d.Counts(ctx)
+		return nil, out, err
 	})
 
 	addTool(s, &mcp.Tool{
@@ -389,4 +356,54 @@ func addModelTools(s *mcp.Server, d Deps) {
 		})
 		return nil, out, err
 	})
+}
+
+// Counts reads served models now and the working counts of the last hourly check.
+func (d Deps) Counts(ctx context.Context) (Counts, error) {
+	// independent 9router reads of seconds each (/api/v1/models, /api/models): run them together
+	var (
+		wg             sync.WaitGroup
+		served         []servedModel
+		conns          []connection
+		names, aliasOf map[string]string
+		err, connErr   error
+	)
+	wg.Go(func() { served, err = d.activeModels(ctx) })
+	wg.Go(func() { names, aliasOf = d.providerNames(ctx) })
+	wg.Go(func() { conns, connErr = d.connections(ctx) })
+	wg.Wait()
+	if err != nil {
+		return Counts{}, err
+	}
+	var last lastCheck
+	if b, err := os.ReadFile(filepath.Join(d.StateDir, lastCheckFile)); err == nil {
+		_ = json.Unmarshal(b, &last) // missing or bad file: no working counts
+	}
+	out := Counts{CheckedAt: last.CheckedAt, Providers: map[string][2]int{}, Names: map[string]string{}}
+	for _, m := range served {
+		if m.OwnedBy == "combo" {
+			out.Combos++
+			continue
+		}
+		if n := names[m.OwnedBy]; n != "" && n != m.OwnedBy {
+			out.Names[m.OwnedBy] = n
+		}
+		c := out.Providers[m.OwnedBy]
+		c[0]++
+		c[1] = last.Working[m.OwnedBy]
+		out.Providers[m.OwnedBy] = c
+		if last.Tested[m.OwnedBy] == 0 && !slices.Contains(out.Unchecked, m.OwnedBy) {
+			out.Unchecked = append(out.Unchecked, m.OwnedBy)
+		}
+	}
+	if connErr != nil {
+		return out, connErr
+	}
+	for _, c := range conns {
+		alias := cmp.Or(aliasOf[c.Provider], c.Provider)
+		if _, served := out.Providers[alias]; c.active() && !served && !slices.Contains(out.NoModels, c.Provider) {
+			out.NoModels = append(out.NoModels, c.Provider)
+		}
+	}
+	return out, nil
 }

@@ -4,10 +4,14 @@
 package audit
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -64,4 +68,38 @@ func (l *Logger) Close() error {
 		return nil
 	}
 	return l.f.Close()
+}
+
+// Tail returns the last n entries of the audit file at path, newest first.
+// A missing file has no entries; unreadable lines are skipped.
+// shortcut: scans the whole file per call; rotate the log if it grows to many MB.
+func Tail(path string, n int) ([]Entry, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Entry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var lines [][]byte
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 4<<20) // combo params can be long
+	for sc.Scan() {
+		lines = append(lines, slices.Clone(sc.Bytes())) // Bytes is reused by the next Scan
+		if len(lines) > n {
+			lines = lines[1:]
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Entry, 0, len(lines))
+	for i := len(lines) - 1; i >= 0; i-- {
+		var e Entry
+		if json.Unmarshal(lines[i], &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }

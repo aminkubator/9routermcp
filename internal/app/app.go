@@ -22,6 +22,7 @@ import (
 	"9routermcp/internal/config"
 	"9routermcp/internal/mcpserver"
 	"9routermcp/internal/router"
+	"9routermcp/internal/webui"
 )
 
 // Server is a configured HTTP server.
@@ -31,6 +32,8 @@ type Server struct {
 	aud      *audit.Logger
 	http     *http.Server
 	ln       net.Listener
+	ui       *http.Server // nil without -ui-addr
+	uiLn     net.Listener
 	Token    string
 	TokenNew bool
 }
@@ -55,10 +58,11 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*Server, erro
 	if err != nil {
 		return nil, err
 	}
-	mcpSrv := mcpserver.New(mcpserver.Deps{
+	deps := mcpserver.Deps{
 		Router: rc, Audit: s.aud, Logger: logger, StateDir: filepath.Dir(cfg.AuditFile),
 		AllowWrite: cfg.AllowWrite, AllowUpdate: cfg.AllowUpdate,
-	}, version)
+	}
+	mcpSrv := mcpserver.New(deps, version)
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpSrv },
 		// Stateless: no Mcp-Session-Id, so clients keep working across a restart of
 		// this server (ZeroClaw does not open a new session after "session not found").
@@ -68,6 +72,11 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*Server, erro
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.Handle("/mcp", auth.New(s.Token, "9routermcp").Protect(mcpHandler))
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	if cfg.UIAddr != "" {
+		s.ui = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: webui.Handler(webui.Options{
+			Deps: deps, Token: s.Token, AuditFile: cfg.AuditFile, AgentCombos: cfg.AgentCombos, AllowWrite: cfg.AllowWrite,
+		})}
+	}
 	return s, nil
 }
 
@@ -103,17 +112,29 @@ func (s *Server) Start() error {
 		s.log.Warn("plain HTTP on a public or wildcard address; the token travels unencrypted. Use -tls-cert or a VPN (Tailscale/WireGuard)", "addr", s.cfg.Addr)
 	}
 	s.ln = ln
-	go func() {
-		if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.log.Error("http server stopped", "err", err)
+	if s.ui != nil {
+		if s.uiLn, err = listen(s.cfg.UIAddr); err != nil {
+			ln.Close()
+			return fmt.Errorf("web UI: %w", err)
 		}
-	}()
+		go s.serve(s.ui, s.uiLn)
+	}
+	go s.serve(s.http, ln)
 	return nil
+}
+
+func (s *Server) serve(h *http.Server, ln net.Listener) {
+	if err := h.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		s.log.Error("http server stopped", "addr", ln.Addr(), "err", err)
+	}
 }
 
 // Shutdown stops the server and closes the audit log.
 func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.http.Shutdown(ctx)
+	if s.ui != nil {
+		err = errors.Join(err, s.ui.Shutdown(ctx))
+	}
 	_ = s.aud.Close()
 	return err
 }
@@ -126,11 +147,16 @@ func (s *Server) Addr() string {
 	return s.cfg.Addr
 }
 
+// UIAddr is the web UI's listen address, empty when it is off.
+func (s *Server) UIAddr() string {
+	if s.uiLn != nil {
+		return s.uiLn.Addr().String()
+	}
+	return ""
+}
+
 // isPrivate: loopback and the Docker bridge / LAN ranges, where ZeroClaw reaches the host.
 func isPrivate(host string) bool {
-	if host == "localhost" {
-		return true
-	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+	return config.Loopback(host) || ip != nil && ip.IsPrivate()
 }

@@ -21,14 +21,15 @@ func New(token, realm string) *Authenticator { return &Authenticator{token: toke
 // Check reports whether the request carries the right credential.
 func (a *Authenticator) Check(r *http.Request) bool {
 	if h := r.Header.Get("Authorization"); len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
-		if a.equal(strings.TrimSpace(h[7:])) {
+		if a.Valid(strings.TrimSpace(h[7:])) {
 			return true
 		}
 	}
-	return a.equal(r.Header.Get("X-API-Key"))
+	return a.Valid(r.Header.Get("X-API-Key"))
 }
 
-func (a *Authenticator) equal(got string) bool {
+// Valid compares got with the secret in constant time; an empty secret matches nothing.
+func (a *Authenticator) Valid(got string) bool {
 	if got == "" || a.token == "" {
 		return false
 	}

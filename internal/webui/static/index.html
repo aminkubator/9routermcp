@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>9routermcp</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>9routermcp</h1>
+  <nav id="tabs" hidden>
+    <button data-tab="providers" aria-pressed="true">Provider</button>
+    <button data-tab="combos" aria-pressed="false">Combo</button>
+    <button data-tab="audit" aria-pressed="false">Audit</button>
+    <button id="logout" type="button">Keluar</button>
+  </nav>
+</header>
+<main>
+  <p id="msg" role="status" aria-live="polite"></p>
+  <form id="login" hidden>
+    <label for="token">Token MCP (<code>NINEROUTERMCP_TOKEN</code>)</label>
+    <input id="token" type="password" autocomplete="current-password" required>
+    <button type="submit">Masuk</button>
+  </form>
+  <section id="providers" hidden></section>
+  <section id="combos" hidden></section>
+  <section id="audit" hidden></section>
+</main>
+</body>
+</html>

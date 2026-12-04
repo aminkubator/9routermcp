@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ type Config struct {
 	TLSCert string
 	TLSKey  string
 	Token   string // bearer token MCP clients must send
+	UIAddr  string // web UI listen address (loopback only); empty = no UI
 
 	RouterURL    string // 9router base URL
 	DataDir      string // 9router data dir, to derive the CLI token
@@ -52,6 +54,8 @@ Connection (MCP side):
                  Linux use the bridge address, e.g. 172.17.0.1:8092    NINEROUTERMCP_ADDR
   -tls-cert/-tls-key serve HTTPS            NINEROUTERMCP_TLS_CERT / NINEROUTERMCP_TLS_KEY
   -token         bearer token for MCP clients; generated when empty    NINEROUTERMCP_TOKEN
+  -ui-addr       web UI on a loopback address, e.g. 127.0.0.1:8094; log in with
+                 the MCP token (default off)                            NINEROUTERMCP_UI_ADDR
 
 9router side:
   -router-url    9router base URL (default http://127.0.0.1:20128)    NINEROUTERMCP_ROUTER_URL
@@ -86,6 +90,7 @@ func Parse(args []string, env func(string) string, errOut io.Writer) (*Config, e
 	fs.StringVar(&c.TLSCert, "tls-cert", e("TLS_CERT", ""), "")
 	fs.StringVar(&c.TLSKey, "tls-key", e("TLS_KEY", ""), "")
 	fs.StringVar(&c.Token, "token", e("TOKEN", ""), "")
+	fs.StringVar(&c.UIAddr, "ui-addr", e("UI_ADDR", ""), "")
 	fs.StringVar(&c.RouterURL, "router-url", e("ROUTER_URL", "http://127.0.0.1:20128"), "")
 	fs.StringVar(&c.DataDir, "data-dir", e("DATA_DIR", filepath.Join(home, ".9router")), "")
 	fs.StringVar(&c.RouterToken, "router-token", e("ROUTER_TOKEN", ""), "")
@@ -108,6 +113,9 @@ func Parse(args []string, env func(string) string, errOut io.Writer) (*Config, e
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return nil, errors.New("-tls-cert and -tls-key must be set together")
 	}
+	if host, _, err := net.SplitHostPort(c.UIAddr); c.UIAddr != "" && (err != nil || !Loopback(host)) {
+		return nil, fmt.Errorf("-ui-addr must be a loopback address such as 127.0.0.1:8094, got %q", c.UIAddr)
+	}
 	if u, err := url.Parse(c.RouterURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("-router-url must be an http(s) URL, got %q", c.RouterURL)
 	}
@@ -117,4 +125,10 @@ func Parse(args []string, env func(string) string, errOut io.Writer) (*Config, e
 func envBool(v string) bool {
 	b, err := strconv.ParseBool(strings.TrimSpace(v))
 	return err == nil && b
+}
+
+// Loopback reports whether host (no port; IPv6 with or without brackets) is this machine only.
+func Loopback(host string) bool {
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

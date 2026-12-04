@@ -120,6 +120,9 @@ func banner(s *app.Server, cfg *config.Config) {
 		scheme = "https"
 	}
 	fmt.Fprintf(e, "\n9routermcp %s\n  MCP:     %s://%s/mcp\n", version, scheme, s.Addr())
+	if a := s.UIAddr(); a != "" {
+		fmt.Fprintf(e, "  UI:      http://%s/  (log in with the MCP token)\n", a)
+	}
 	fmt.Fprintf(e, "  9router: %s\n", cfg.RouterURL)
 	fmt.Fprintf(e, "  write:   %v   update: %v\n", cfg.AllowWrite, cfg.AllowUpdate)
 	if s.TokenNew {

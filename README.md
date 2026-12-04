@@ -35,6 +35,24 @@ Kerangka meniru `osmcp`/`wazuhmcp`: satu `tools_<domain>.go` per domain, anotasi
 | `routing_update` | `-allow-write` | strategi combo default, sticky round-robin limit |
 | `update_9router` | `-allow-update` | update 9router ke versi terbaru (9router restart sebentar) |
 
+## Web UI
+
+`-ui-addr 127.0.0.1:8094` (atau `NINEROUTERMCP_UI_ADDR`) membuka halaman kelola untuk
+yang hanya diketahui 9routermcp; sisanya tetap di dashboard 9router:
+
+- **Provider**: model dilayani vs lolos cek terakhir per provider, provider yang belum dicek.
+- **Combo**: isi `combos.json` per combo: urutan lengkap, model aktif/dipangkas, model yang
+  dibuang. Dengan `-allow-write`: ubah urutan, buang, kembalikan. Disimpan ke state dan
+  diterapkan oleh run `maintain-combos` berikutnya; edit ditolak (409) selama run berjalan
+  (flock bersama, Unix saja).
+- **Audit**: 500 entri `audit.jsonl` terbaru, filter per tool.
+
+Keamanan: hanya alamat loopback (alamat lain ditolak saat start; dari mesin lain pakai
+`ssh -L`), login dengan token MCP → cookie HMAC `HttpOnly; SameSite=Strict` 12 jam,
+cek `Host` (DNS rebinding) dan `Origin` di setiap perubahan, CSP tanpa inline script,
+tidak ada kredensial di halaman. Belum didukung di kontainer (loopback kontainer tak
+terjangkau dari host).
+
 ## Keamanan
 
 - **Auth ke 9router**: token CLI 9router (`x-9r-cli-token`) diturunkan dari

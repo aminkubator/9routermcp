@@ -17,9 +17,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -63,16 +61,15 @@ type MaintainReport struct {
 
 func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (MaintainReport, error) {
 	var rep MaintainReport
-	statePath := filepath.Join(d.StateDir, stateFile)
-	state := map[string]*comboState{}
-	b, err := os.ReadFile(statePath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	unlock, err := lockState(d.StateDir, true) // the web UI edits combos.json too
+	if err != nil {
 		return rep, err
 	}
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &state); err != nil {
-			return rep, fmt.Errorf("%s: %w", statePath, err)
-		}
+	defer unlock()
+	statePath := filepath.Join(d.StateDir, stateFile)
+	state, err := d.readState()
+	if err != nil {
+		return rep, fmt.Errorf("%s: %w", statePath, err)
 	}
 	list, err := d.combos(ctx)
 	if err != nil {
