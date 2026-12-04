@@ -66,6 +66,8 @@ scripts/mcpcall.py active_models '{"provider":"cc"}'
 Sebagai service: ikuti komentar di `deploy/9routermcp.service`
 (`deploy/9routermcp.env.example` → `~/.config/9routermcp/9routermcp.env`, chmod 600).
 
+Windows (baremetal, Task Scheduler tanpa admin): lihat `deploy/windows/README.md`.
+
 Bila 9router sendiri jalan di Docker: lihat `deploy/docker/Dockerfile` (kontainer di
 jaringan 9router, data 9router di-mount read-only, uid pemilik data).
 
