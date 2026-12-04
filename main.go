@@ -99,7 +99,7 @@ func maintainCombos(args []string) error {
 	defer aud.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	rep, err := mcpserver.Deps{Router: rc, Audit: aud, StateDir: filepath.Dir(cfg.AuditFile)}.MaintainCombos(ctx, cfg.AgentCombos)
+	rep, err := mcpserver.Deps{Router: rc, Audit: aud, StateDir: filepath.Dir(cfg.AuditFile)}.MaintainCombos(ctx, mcpserver.MaintainOpts{Agent: cfg.AgentCombos})
 	fmt.Printf("tested %d models, %d failing\n", rep.Tested, len(rep.Failed))
 	for _, f := range rep.Failed {
 		fmt.Printf("  failing %s: %s\n", f.Model, f.Error)

@@ -112,6 +112,8 @@ func (f *fake9r) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			msg = map[string]any{"tool_calls": []map[string]any{{"function": map[string]any{"name": "read_file", "arguments": `{"path":"/etc/hostname"}`}}}}
 		}
 		reply(map[string]any{"choices": []map[string]any{{"message": msg}}})
+	case "PUT /api/combos/id-fail": // a save that breaks off a run
+		w.WriteHeader(http.StatusInternalServerError)
 	case "POST /api/combos":
 		var c map[string]any
 		json.Unmarshal(body, &c)
@@ -389,7 +391,7 @@ func TestCheckModelsRetriesTimeouts(t *testing.T) {
 		}
 		return 0, ""
 	}
-	out := Deps{}.checkModels(context.Background(), []string{"s/slow", "s/fast", "s/dead"}, test)
+	out := Deps{}.checkModels(context.Background(), []string{"s/slow", "s/fast", "s/dead"}, test, nil)
 	if out.Tested != 3 || !reflect.DeepEqual(out.Working, map[string][]string{"s": {"s/fast", "s/slow"}}) ||
 		len(out.Failed) != 1 || out.Failed[0].Model != "s/dead" || calls["s/fast"] != 1 {
 		t.Fatalf("checkModels = %+v, calls %v", out, calls)
@@ -407,7 +409,7 @@ func TestMaintainCombos(t *testing.T) {
 	// cc/a was pruned earlier and works again; user/gone was removed by the user
 	os.WriteFile(state, []byte(`{"old":{"full":["cc/a","cc/b","bad/x","user/gone"],"applied":["cc/b","bad/x","user/gone"]}}`), 0o600)
 	d := Deps{Router: router.New(h.fakeURL, "tok"), StateDir: dir}
-	rep, err := d.MaintainCombos(context.Background(), nil)
+	rep, err := d.MaintainCombos(context.Background(), MaintainOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +461,7 @@ func TestMaintainAgentCombos(t *testing.T) {
 	// the user took grok out of agent2: it must not come back
 	os.WriteFile(state, []byte(`{"agent2":{"full":["cc/claude-sonnet-5","openrouter/x-ai/grok-4"],"applied":["cc/claude-sonnet-5","openrouter/x-ai/grok-4"]}}`), 0o600)
 	d := Deps{Router: router.New(h.fakeURL, "tok"), StateDir: dir}
-	rep, err := d.MaintainCombos(context.Background(), []string{"agent", "agent2", "missing"})
+	rep, err := d.MaintainCombos(context.Background(), MaintainOpts{Agent: []string{"agent", "agent2", "missing"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +479,7 @@ func TestMaintainAgentCombos(t *testing.T) {
 	// not added, and a member that shrank is taken out (opus stays: unreported)
 	h.fake.combos = []map[string]any{{"id": "id-c", "name": "agent3", "models": []string{"cc/claude-opus-5", "cc/claude-sonnet-5"}}}
 	h.fake.context = map[string]int{"openrouter/x-ai/grok-4": 16385, "cc/claude-sonnet-5": 32000}
-	if rep, err = d.MaintainCombos(context.Background(), []string{"agent3"}); err != nil {
+	if rep, err = d.MaintainCombos(context.Background(), MaintainOpts{Agent: []string{"agent3"}}); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(rep.Changed["agent3"], []string{"cc/claude-opus-5"}) {
@@ -512,7 +514,7 @@ func TestModelCounts(t *testing.T) {
 		t.Fatalf("before any check: %s %s", got, e)
 	}
 	d := Deps{Router: router.New(h.fakeURL, "tok"), StateDir: dir}
-	if _, err := d.MaintainCombos(context.Background(), nil); err != nil {
+	if _, err := d.MaintainCombos(context.Background(), MaintainOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := h.call(t, "model_counts", map[string]any{})

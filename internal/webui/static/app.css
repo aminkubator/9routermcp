@@ -21,3 +21,9 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 #login { display: grid; gap: .5rem; max-width: 380px; margin-top: 2rem; }
 #msg:empty { display: none; }
 #msg { padding: .4rem .7rem; border-radius: .3rem; background: #8882; }
+.spark { font-family: ui-monospace, monospace; color: var(--ok); }
+.row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
+.row input[type=text] { min-width: 22rem; }
+progress { width: 18rem; }
+del { color: var(--bad); } ins { color: var(--ok); text-decoration: none; }
+h2 { font-size: 1.1rem; margin: 1.4rem 0 .4rem; }

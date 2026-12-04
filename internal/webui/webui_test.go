@@ -23,6 +23,9 @@ func newUI(t *testing.T, write bool) (http.Handler, string) {
 		t.Fatal(err)
 	}
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/models" { // only a maintain run asks: it stays busy long enough to see the 409
+			time.Sleep(100 * time.Millisecond)
+		}
 		w.Write([]byte(`{"combos":[{"id":"1","name":"Agent","models":["a/x","b/y"]}]}`))
 	}))
 	t.Cleanup(fake.Close)
@@ -138,5 +141,28 @@ func TestSetCombo(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "combos.json")); strings.Contains(string(b), "dropped") {
 		t.Errorf("restored model still dropped: %s", b)
+	}
+}
+
+func TestRunAndTestChecks(t *testing.T) {
+	ro, _ := newUI(t, false)
+	c := login(t, ro)
+	with := func(r *http.Request) { r.AddCookie(c) }
+	if w := do(ro, "POST", "/api/run", `{"dry_run":false}`, with); w.Code != http.StatusForbidden {
+		t.Errorf("real run while read-only: %d", w.Code)
+	}
+	if w := do(ro, "POST", "/api/run", `{"dry_run":true}`, with); w.Code != http.StatusAccepted {
+		t.Fatalf("dry run: %d %s", w.Code, w.Body)
+	}
+	if w := do(ro, "POST", "/api/run", `{"dry_run":true}`, with); w.Code != http.StatusConflict {
+		t.Errorf("second run at once: %d", w.Code)
+	}
+	for _, m := range []string{"", "a b", strings.Repeat("x", 201)} {
+		if w := do(ro, "POST", "/api/test", `{"model":"`+m+`"}`, with); w.Code != http.StatusBadRequest {
+			t.Errorf("model %q: %d", m, w.Code)
+		}
+	}
+	if w := do(ro, "PUT", "/api/combos/Agent/agent", `{"agent":true}`, with); w.Code != http.StatusForbidden {
+		t.Errorf("agent flag while read-only: %d", w.Code)
 	}
 }

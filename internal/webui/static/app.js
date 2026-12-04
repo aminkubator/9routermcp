@@ -30,7 +30,7 @@ function showLogin() {
   $('token').focus();
 }
 
-let current = 'providers';
+let current = 'status';
 async function show(tab) {
   current = tab;
   $('login').hidden = true;
@@ -39,13 +39,13 @@ async function show(tab) {
   for (const s of document.querySelectorAll('main section')) s.hidden = s.id !== tab;
   say('Memuat…');
   try {
-    await ({ providers, combos, audit })[tab]();
+    await ({ status, providers, combos, audit })[tab]();
     if (current === tab) say('');
   } catch (e) { if (current === tab) say(e.message); }
 }
 
 async function providers() {
-  const c = await api('/api/providers');
+  const { counts: c, cooldowns, history } = await api('/api/providers');
   const unchecked = new Set(c.unchecked || []);
   const rows = Object.keys(c.providers).sort().map((alias) => {
     const [served, working] = c.providers[alias];
@@ -56,14 +56,126 @@ async function providers() {
       el('td', { textContent: (c.names || {})[alias] || '' }),
       el('td', { className: 'num', textContent: served }),
       el('td', { className: 'num', textContent: unchecked.has(alias) ? '?' : working }),
+      el('td', { className: 'num', textContent: cooldowns[alias] || '' }),
+      el('td', {}, trend(history, alias)),
       el('td', {}, status));
   });
   const checked = c.checked_at ? new Date(c.checked_at).toLocaleString() : 'belum pernah';
   put($('providers'),
     el('p', { className: 'muted', textContent: `Cek terakhir (maintain-combos): ${checked}. ${c.combos} combo dilayani.` }),
-    table(['Alias', 'Provider', 'Dilayani', 'Lolos cek', 'Status'], el('tbody', {}, ...rows)),
+    table(['Alias', 'Provider', 'Dilayani', 'Lolos cek', 'Cooldown', 'Tren lolos (24 run)', 'Status'], el('tbody', {}, ...rows)),
     c.connected_without_models?.length
       ? el('p', { className: 'warn', textContent: 'Koneksi aktif tanpa model: ' + c.connected_without_models.join(', ') }) : null);
+}
+
+async function status() {
+  const h = await api('/api/health');
+  const v = h.version;
+  const routes = h.routes.map((r) => el('tr', {},
+    el('td', {}, el('code', { textContent: r.route })),
+    el('td', {}, r.error ? badge('gagal', 'bad') : badge('ok', 'ok')),
+    el('td', { className: 'num', textContent: r.ms + ' ms' }),
+    el('td', { textContent: r.error || '' })));
+  const broken = h.routes.filter((r) => r.error).length;
+  const last = h.last_run;
+  put($('status'),
+    el('h2', { textContent: '9router' }),
+    el('p', {}, v ? `Versi ${v.currentVersion}` + (v.hasUpdate ? ` (tersedia ${v.latestVersion})` : '') + ' ' : 'Versi tidak terbaca. ',
+      v && v.currentVersion !== h.tested_version ? badge(`dibangun untuk ${h.tested_version}: cek route di bawah`, 'warn') : null,
+      ' ', broken ? badge(`${broken} route gagal`, 'bad') : badge('semua route ok', 'ok')),
+    el('details', { open: broken > 0 }, el('summary', { textContent: 'Route yang dipakai 9routermcp' }),
+      table(['Route', 'Hasil', 'Waktu', 'Error'], el('tbody', {}, ...routes))),
+    el('h2', { textContent: 'Perawatan combo (maintain-combos)' }),
+    el('p', { textContent: last
+      ? `Run terakhir ${new Date(last.finished).toLocaleString()} (${Math.round((new Date(last.finished) - new Date(last.started)) / 1000)} dtk): ${last.tested} model dites, ${(last.failed || []).length} gagal, ${Object.keys(last.changed || {}).length} combo diubah. Run berikutnya ±${new Date(new Date(last.finished).getTime() + 3600e3).toLocaleTimeString()} (timer per jam).` + (last.error ? ` Error: ${last.error}` : '')
+      : 'Belum ada run yang tercatat.' }),
+    el('div', { id: 'run' }),
+    el('h2', { textContent: 'Tes satu model' }),
+    testForm());
+  poll();
+}
+
+let polling = false;
+function showRun(r) {
+  const box = $('run');
+  if (!box) return;
+  const start = (dry) => async () => {
+    try { await api('/api/run', { method: 'POST', body: JSON.stringify({ dry_run: dry }) }); poll(); } catch (e) { say(e.message); }
+  };
+  const btns = el('div', { className: 'row' },
+    el('button', { type: 'button', textContent: 'Dry run (tes, tanpa mengubah)', disabled: r.running, onclick: start(true) }),
+    el('button', { type: 'button', textContent: 'Jalankan sekarang', disabled: r.running || !r.write, onclick: start(false),
+      title: r.write ? 'Tes semua model combo lalu terapkan ke 9router' : 'Butuh -allow-write' }));
+  if (r.running) {
+    put(box, btns, el('p', {}, `${r.dry_run ? 'Dry run' : 'Run'} berjalan: ${r.done}/${r.total} tes `,
+      el('progress', { max: Math.max(r.total, 1), value: r.done })));
+    return;
+  }
+  put(box, btns, r.last ? runReport(r.dry_run, r.last) : null);
+}
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    for (;;) {
+      const r = await api('/api/run');
+      if (current !== 'status') break;
+      showRun(r);
+      if (!r.running) break;
+      await new Promise((ok) => setTimeout(ok, 1500));
+    }
+  } catch (e) { say(e.message); } finally { polling = false; }
+}
+
+function runReport(dry, rep) {
+  const names = Object.keys(rep.changed || {}).sort();
+  const diff = (name) => {
+    const before = (rep.before || {})[name] || [];
+    const after = rep.changed[name];
+    const gone = before.filter((m) => !after.includes(m));
+    const added = after.filter((m) => !before.includes(m));
+    return el('li', {}, el('strong', { textContent: name + (before.length ? '' : ' (baru)') + ': ' }),
+      ...gone.map((m) => el('del', { textContent: ' −' + m })),
+      ...added.map((m) => el('ins', { textContent: ' +' + m })),
+      gone.length || added.length ? null : el('span', { className: 'muted', textContent: ' urutan berubah' }));
+  };
+  return el('div', {},
+    el('p', {}, `${dry ? 'Dry run' : 'Run'} selesai ${new Date(rep.finished).toLocaleTimeString()}: ${rep.tested} tes, ${(rep.failed || []).length} gagal. `,
+      rep.error ? badge(rep.error, 'bad') : null),
+    names.length ? el('p', { textContent: dry ? 'Yang akan berubah:' : 'Yang berubah:' }) : el('p', { className: 'muted', textContent: 'Tidak ada combo yang berubah.' }),
+    names.length ? el('ul', {}, ...names.map(diff)) : null,
+    (rep.empty || []).length ? el('p', { className: 'warn', textContent: 'Tidak diubah, tak satu model pun lolos: ' + rep.empty.join(', ') }) : null,
+    (rep.failed || []).length ? el('details', {}, el('summary', { textContent: `Model gagal (${rep.failed.length})` }),
+      table(['Model', 'Status', 'Error'], el('tbody', {}, ...rep.failed.map((f) => el('tr', {},
+        el('td', {}, el('code', { textContent: f.model })), el('td', { textContent: f.status || '' }), el('td', { textContent: f.error })))))) : null);
+}
+
+function testForm() {
+  const model = el('input', { type: 'text', placeholder: 'mis. gh/gpt-4.1 atau nama combo', ariaLabel: 'Model' });
+  const tools = el('input', { type: 'checkbox' });
+  const out = el('p', { role: 'status' });
+  const run = async (ev) => {
+    ev.preventDefault();
+    out.textContent = 'Mengetes…';
+    try {
+      const r = await api('/api/test', { method: 'POST', body: JSON.stringify({ model: model.value.trim(), tools: tools.checked }) });
+      out.textContent = (r.error ? `Gagal (${r.status || '-'}, ${r.ms} ms): ${r.error}` : `Menjawab (${r.ms} ms).`) +
+        (r.tool_ms ? (r.tool_error ? ` Tool call gagal: ${r.tool_error}` : ` Tool call ok (${r.tool_ms} ms).`) : '');
+    } catch (e) { out.textContent = e.message; }
+  };
+  return el('form', { onsubmit: run }, el('div', { className: 'row' }, model,
+    el('label', {}, tools, ' juga tes tool call'), el('button', { type: 'submit', textContent: 'Tes' })),
+    el('p', { className: 'muted', textContent: 'Memakai sedikit kuota; tes gagal bisa memicu cooldown 9router.' }), out);
+}
+
+// trend: working models of a provider per run (the server sends the last 24), as bars scaled to its maximum.
+function trend(history, alias) {
+  const pts = history.map((h) => (h.working || {})[alias] || 0);
+  const top = Math.max(...pts, 1);
+  const bars = '▁▂▃▄▅▆▇█';
+  return el('span', { className: 'spark', title: pts.join(' → '),
+    textContent: pts.map((n) => (n ? bars[Math.min(7, Math.round((n / top) * 7))] : '·')).join('') });
 }
 
 async function combos() {
@@ -97,7 +209,8 @@ function comboCard(c, write) {
     const btn = (text, label, fn, off) => el('button', { type: 'button', textContent: text, title: label, ariaLabel: label, disabled: !!off, onclick: fn });
     put(card,
       el('h3', {}, el('span', { textContent: c.name }),
-        c.agent ? badge('agent: wajib tool call', 'warn') : null,
+        c.context ? el('span', { className: 'muted', textContent: `context ${Math.round(c.context / 1000)}K` }) : null,
+        agentToggle(c, write),
         write && changed ? save : null),
       el('ol', {}, ...full.map((m, i) => el('li', {},
         el('code', { textContent: m }),
@@ -113,6 +226,19 @@ function comboCard(c, write) {
   };
   render();
   return card;
+}
+
+function agentToggle(c, write) {
+  const box = el('input', { type: 'checkbox', checked: c.agent, disabled: !write || c.agent_env });
+  box.onchange = async () => {
+    try {
+      await api('/api/combos/' + encodeURIComponent(c.name) + '/agent', { method: 'PUT', body: JSON.stringify({ agent: box.checked }) });
+      c.agent = box.checked;
+      say(`Combo ${c.name}: agent ${c.agent ? 'aktif' : 'mati'} mulai run berikutnya.`);
+    } catch (e) { box.checked = c.agent; say(e.message); }
+  };
+  return el('label', { className: 'badge warn', title: c.agent_env ? 'Diatur oleh NINEROUTERMCP_AGENT_COMBOS' : 'Anggota wajib lolos tool call; model kuat dari provider yang belum ada ditambahkan' },
+    box, ' agent' + (c.agent_env ? ' (env)' : ''));
 }
 
 async function audit() {

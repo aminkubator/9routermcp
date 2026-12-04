@@ -54,9 +54,9 @@ func addCheckTools(s *mcp.Server, d Deps) {
 			return nil, modelCheckOut{}, err
 		}
 		// no timeout retry here: the client's tool timeout (ZeroClaw: 120 s) would cut the answer off
-		out := runChecks(ctx, ids, d.pingModel, perProvider)
+		out := runChecks(ctx, ids, d.pingModel, perProvider, &Progress{})
 		if a.Tools {
-			t := runChecks(ctx, slices.Concat(slices.Collect(maps.Values(out.Working))...), d.toolModel, perProvider)
+			t := runChecks(ctx, slices.Concat(slices.Collect(maps.Values(out.Working))...), d.toolModel, perProvider, &Progress{})
 			out.Working = t.Working
 			out.Failed = slices.Concat(out.Failed, t.Failed)
 			slices.SortFunc(out.Failed, byModel)
@@ -99,8 +99,12 @@ type probe func(ctx context.Context, id string) (status int, err string)
 // checkModels tests ids, then retries 9router's test timeouts one at a time per
 // provider: a slow backend (e.g. a local shim) times out under parallel load only.
 // Used by the hourly run, which has time for it.
-func (d Deps) checkModels(ctx context.Context, ids []string, test probe) modelCheckOut {
-	out := runChecks(ctx, ids, test, perProvider)
+func (d Deps) checkModels(ctx context.Context, ids []string, test probe, p *Progress) modelCheckOut {
+	if p == nil {
+		p = &Progress{}
+	}
+	p.Total.Add(int64(len(ids)))
+	out := runChecks(ctx, ids, test, perProvider, p)
 	var slow []string
 	out.Failed = slices.DeleteFunc(out.Failed, func(f failedModel) bool {
 		if strings.Contains(f.Error, "aborted due to timeout") {
@@ -110,7 +114,8 @@ func (d Deps) checkModels(ctx context.Context, ids []string, test probe) modelCh
 		return false
 	})
 	if len(slow) > 0 {
-		r := runChecks(ctx, slow, test, 1)
+		p.Total.Add(int64(len(slow)))
+		r := runChecks(ctx, slow, test, 1, p)
 		for alias, l := range r.Working {
 			out.Working[alias] = append(out.Working[alias], l...)
 			slices.Sort(out.Working[alias])
@@ -121,7 +126,8 @@ func (d Deps) checkModels(ctx context.Context, ids []string, test probe) modelCh
 	return out
 }
 
-func runChecks(ctx context.Context, ids []string, test probe, perAlias int) modelCheckOut {
+// runChecks tests ids; p counts finished tests.
+func runChecks(ctx context.Context, ids []string, test probe, perAlias int, p *Progress) modelCheckOut {
 	byAlias := map[string][]string{}
 	for _, id := range ids {
 		alias, _, _ := splitModel(id) // a combo name has no slash and becomes its own group
@@ -137,6 +143,7 @@ func runChecks(ctx context.Context, ids []string, test probe, perAlias int) mode
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				status, msg := test(ctx, id)
+				p.Done.Add(1)
 				mu.Lock()
 				defer mu.Unlock()
 				out.Tested++

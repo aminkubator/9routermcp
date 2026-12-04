@@ -40,11 +40,17 @@ Kerangka meniru `osmcp`/`wazuhmcp`: satu `tools_<domain>.go` per domain, anotasi
 `-ui-addr 127.0.0.1:8094` (atau `NINEROUTERMCP_UI_ADDR`) membuka halaman kelola untuk
 yang hanya diketahui 9routermcp; sisanya tetap di dashboard 9router:
 
-- **Provider**: model dilayani vs lolos cek terakhir per provider, provider yang belum dicek.
+- **Status**: versi 9router vs versi acuan (0.5.119), cek semua route `/api/*` yang dipakai
+  (status, latensi, token ditolak), run terakhir (`lastrun.json`). **Dry run** (tes semua model
+  combo, tampilkan diff, tidak menulis apa pun) dan **Jalankan sekarang** (`-allow-write`), dengan
+  progres; ditolak selama timer sedang jalan. **Tes satu model** (ping + opsional tool call).
+- **Provider**: model dilayani vs lolos cek terakhir, cooldown per provider, tren lolos 24 run
+  terakhir (`history.json`, disimpan 168 run), provider yang belum dicek.
 - **Combo**: isi `combos.json` per combo: urutan lengkap, model aktif/dipangkas, model yang
-  dibuang. Dengan `-allow-write`: ubah urutan, buang, kembalikan. Disimpan ke state dan
-  diterapkan oleh run `maintain-combos` berikutnya; edit ditolak (409) selama run berjalan
-  (flock bersama, Unix saja).
+  dibuang, context combo. Dengan `-allow-write`: ubah urutan, buang, kembalikan, tandai combo
+  sebagai **agent** (sama seperti `-agent-combos`; yang dari env tak bisa dimatikan di UI).
+  Disimpan ke state dan diterapkan oleh run `maintain-combos` berikutnya; edit ditolak (409)
+  selama run berjalan (flock bersama, Unix saja).
 - **Audit**: 500 entri `audit.jsonl` terbaru, filter per tool.
 
 Keamanan: hanya alamat loopback (alamat lain ditolak saat start; dari mesin lain pakai

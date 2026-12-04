@@ -17,6 +17,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"9routermcp/internal/audit"
@@ -36,10 +38,13 @@ const (
 	autoPrefix    = "Valid-"
 	stateFile     = "combos.json"
 	lastCheckFile = "lastcheck.json"
+	lastRunFile   = "lastrun.json"
+	historyFile   = "history.json"
+	historyKeep   = 168 // hourly runs: one week
 )
 
-// lastCheck is what model_counts reads: tested and working served models per provider.
-type lastCheck struct {
+// LastCheck is one hourly check (lastcheck.json, history.json): tested and working served models per provider.
+type LastCheck struct {
 	CheckedAt string         `json:"checked_at"`
 	Tested    map[string]int `json:"tested"` // 0 = provider added after the check, not "all failing"
 	Working   map[string]int `json:"working"`
@@ -49,19 +54,52 @@ type comboState struct {
 	Full    []string `json:"full"`              // every member, working or not, in the user's order
 	Applied []string `json:"applied"`           // what MaintainCombos last wrote
 	Dropped []string `json:"dropped,omitempty"` // removed by the user: never auto-added again
+	Agent   bool     `json:"agent,omitempty"`   // set in the web UI: an agent combo besides -agent-combos
 }
 
-// MaintainReport says what one run did.
+// MaintainReport says what one run did (or, dry run, would do).
 type MaintainReport struct {
-	Tested  int
-	Failed  []failedModel
-	Changed map[string][]string // combo -> new model list
-	Empty   []string            // combos left unchanged: none of their models works
+	Tested  int                 `json:"tested"`
+	Failed  []failedModel       `json:"failed"`
+	Changed map[string][]string `json:"changed"` // combo -> new model list
+	Before  map[string][]string `json:"before"`  // combo -> model list before the change (nil: created)
+	Empty   []string            `json:"empty"`   // combos left unchanged: none of their models works
 }
 
-func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (MaintainReport, error) {
+// MaintainOpts tune one run.
+type MaintainOpts struct {
+	Agent    []string  // agent combos from -agent-combos; combos flagged agent in the state join them
+	DryRun   bool      // test and report, but write nothing (9router, state, lastcheck, history)
+	NoWait   bool      // fail with ErrBusy instead of waiting for a run already going
+	Progress *Progress // optional: tests done of tests planned so far
+}
+
+// Progress counts model tests of a run while it goes.
+type Progress struct{ Done, Total atomic.Int64 }
+
+// LastRun is the result of the last real run, kept in lastrun.json for the web UI.
+type LastRun struct {
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	MaintainReport
+	Error string `json:"error,omitempty"`
+}
+
+// MaintainCombos runs one check of every combo model and, unless DryRun,
+// applies it and records the result in lastrun.json.
+func (d Deps) MaintainCombos(ctx context.Context, o MaintainOpts) (MaintainReport, error) {
+	start := time.Now().UTC()
+	rep, err := d.maintain(ctx, o)
+	if !o.DryRun && !errors.Is(err, ErrBusy) {
+		last := LastRun{Started: start, Finished: time.Now().UTC(), MaintainReport: rep, Error: errMsg(err)}
+		err = errors.Join(err, writeJSON(filepath.Join(d.StateDir, lastRunFile), last))
+	}
+	return rep, err
+}
+
+func (d Deps) maintain(ctx context.Context, o MaintainOpts) (MaintainReport, error) {
 	var rep MaintainReport
-	unlock, err := lockState(d.StateDir, true) // the web UI edits combos.json too
+	unlock, err := lockState(d.StateDir, !o.NoWait) // the web UI edits combos.json too
 	if err != nil {
 		return rep, err
 	}
@@ -104,13 +142,13 @@ func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (Maintai
 			}
 		}
 	}
-	res := d.checkModels(ctx, all, d.pingModel)
+	res := d.checkModels(ctx, all, d.pingModel, o.Progress)
 	if ctx.Err() != nil {
 		return rep, ctx.Err() // a cut-short check would wrongly empty combos
 	}
-	rep.Tested, rep.Failed, rep.Changed = res.Tested, res.Failed, map[string][]string{}
+	rep.Tested, rep.Failed, rep.Changed, rep.Before = res.Tested, res.Failed, map[string][]string{}, map[string][]string{}
 	ok := working(res)
-	last := lastCheck{CheckedAt: time.Now().UTC().Format(time.RFC3339), Tested: map[string]int{}, Working: map[string]int{}}
+	last := LastCheck{CheckedAt: time.Now().UTC().Format(time.RFC3339), Tested: map[string]int{}, Working: map[string]int{}}
 	for m := range isServed {
 		alias, _, _ := splitModel(m)
 		last.Tested[alias]++
@@ -121,8 +159,20 @@ func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (Maintai
 			last.Working[alias]++
 		}
 	}
-	if err := writeJSON(filepath.Join(d.StateDir, lastCheckFile), last); err != nil {
-		return rep, err
+	if !o.DryRun {
+		if err := writeJSON(filepath.Join(d.StateDir, lastCheckFile), last); err != nil {
+			return rep, err
+		}
+		if err := d.appendHistory(last); err != nil {
+			return rep, err
+		}
+	}
+
+	agentCombos := slices.Clone(o.Agent)
+	for name, st := range next {
+		if st.Agent && !slices.Contains(agentCombos, name) {
+			agentCombos = append(agentCombos, name)
+		}
 	}
 
 	// agent combos: members must call tools; strong models of new providers join
@@ -153,7 +203,7 @@ func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (Maintai
 	}
 	if len(toTest) > 0 {
 		slices.Sort(toTest)
-		t := d.checkModels(ctx, slices.Compact(toTest), d.toolModel)
+		t := d.checkModels(ctx, slices.Compact(toTest), d.toolModel, o.Progress)
 		if ctx.Err() != nil {
 			return rep, ctx.Err()
 		}
@@ -179,15 +229,25 @@ func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (Maintai
 		case len(want) == 0:
 			rep.Empty = append(rep.Empty, c.Name)
 		case !slices.Equal(want, c.Models):
+			rep.Changed[c.Name], rep.Before[c.Name] = want, c.Models
+			if o.DryRun {
+				continue
+			}
 			if err := d.saveCombo(ctx, &c, c.Name, want); err != nil {
 				return rep, err
 			}
 			st.Applied = want
-			rep.Changed[c.Name] = want
+			// after every save: a run cut off here must not leave the next one
+			// reading its own pruning as user edits (and dropping those models)
+			if err := writeJSON(statePath, next); err != nil {
+				return rep, err
+			}
 		}
 	}
-	if err := writeJSON(statePath, next); err != nil {
-		return rep, err
+	if !o.DryRun {
+		if err := writeJSON(statePath, next); err != nil {
+			return rep, err
+		}
 	}
 
 	for name, want := range generated(res.Working, isServed) {
@@ -195,10 +255,16 @@ func (d Deps) MaintainCombos(ctx context.Context, agentCombos []string) (Maintai
 		if (cur == nil && len(want) < 2) || (cur != nil && slices.Equal(want, cur.Models)) {
 			continue
 		}
+		rep.Changed[name] = want
+		if cur != nil {
+			rep.Before[name] = cur.Models
+		}
+		if o.DryRun {
+			continue
+		}
 		if err := d.saveCombo(ctx, cur, name, want); err != nil {
 			return rep, err
 		}
-		rep.Changed[name] = want
 	}
 	return rep, nil
 }
@@ -311,7 +377,7 @@ func mergeState(st *comboState, current []string) *comboState {
 		}
 		full = slices.Insert(full, pos, m)
 	}
-	return &comboState{Full: full, Applied: slices.Clone(current), Dropped: dropped}
+	return &comboState{Full: full, Applied: slices.Clone(current), Dropped: dropped, Agent: st.Agent}
 }
 
 func writeJSON(path string, v any) error {
@@ -334,4 +400,13 @@ func errMsg(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// appendHistory keeps the last historyKeep checks (history.json) for the web UI's trend.
+func (d Deps) appendHistory(c LastCheck) error {
+	path := filepath.Join(d.StateDir, historyFile)
+	var h []LastCheck
+	_ = readJSON(path, &h) // missing or bad file: a new history
+	h = append(h, c)
+	return writeJSON(path, h[max(0, len(h)-historyKeep):])
 }

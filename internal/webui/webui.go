@@ -10,6 +10,7 @@
 package webui
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"embed"
@@ -21,7 +22,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"9routermcp/internal/audit"
 	"9routermcp/internal/auth"
@@ -44,12 +47,26 @@ type Options struct {
 	Token       string // the MCP token: login secret and cookie signing key
 	AuditFile   string
 	AgentCombos []string
-	AllowWrite  bool // combo edits; off = read-only page
+	AllowWrite  bool // combo edits and real maintain runs; off = read-only page (dry runs and tests still work)
+
+	run *runner
 }
+
+// runner is the one maintain-combos run the UI may have going.
+type runner struct {
+	mu       sync.Mutex
+	dryRun   bool
+	started  time.Time
+	progress *mcpserver.Progress
+	last     *mcpserver.LastRun // nil while running
+}
+
+func (r *runner) running() bool { return !r.started.IsZero() && r.last == nil }
 
 // Handler returns the UI with its JSON API.
 func Handler(o Options) http.Handler {
 	files, _ := fs.Sub(static, "static")
+	o.run = &runner{}
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("POST /api/login", o.login)
@@ -60,7 +77,12 @@ func Handler(o Options) http.Handler {
 	mux.HandleFunc("GET /api/providers", o.session(o.providers))
 	mux.HandleFunc("GET /api/combos", o.session(o.combos))
 	mux.HandleFunc("PUT /api/combos/{name}", o.session(o.setCombo))
+	mux.HandleFunc("PUT /api/combos/{name}/agent", o.session(o.setAgent))
 	mux.HandleFunc("GET /api/audit", o.session(o.audit))
+	mux.HandleFunc("GET /api/health", o.session(o.health))
+	mux.HandleFunc("GET /api/run", o.session(o.runStatus))
+	mux.HandleFunc("POST /api/run", o.session(o.startRun))
+	mux.HandleFunc("POST /api/test", o.session(o.testModel))
 	return guard(mux)
 }
 
@@ -114,8 +136,7 @@ func (o Options) login(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token string `json:"token"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
+	if !decode(w, r, &in) {
 		return
 	}
 	if !auth.New(o.Token, "").Valid(in.Token) {
@@ -132,12 +153,25 @@ func setSession(w http.ResponseWriter, value string, maxAge int) {
 }
 
 func (o Options) providers(w http.ResponseWriter, r *http.Request) {
-	c, err := o.Deps.Counts(r.Context())
+	var (
+		wg        sync.WaitGroup
+		counts    mcpserver.Counts
+		cooldowns map[string]int
+		err       error
+	)
+	wg.Go(func() { counts, err = o.Deps.Counts(r.Context()) })
+	wg.Go(func() { cooldowns, _ = o.Deps.CooldownCounts(r.Context()) }) // extra column only
+	wg.Wait()
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, c)
+	history, err := o.Deps.History()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"counts": counts, "cooldowns": cooldowns, "history": history[max(0, len(history)-24):]}) // the trend shows 24
 }
 
 func (o Options) combos(w http.ResponseWriter, r *http.Request) {
@@ -157,11 +191,24 @@ func (o Options) setCombo(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Full []string `json:"full"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
+	if !decode(w, r, &in) {
 		return
 	}
-	switch err := o.Deps.SetComboFull(r.Context(), r.PathValue("name"), in.Full); {
+	writeResult(w, o.Deps.SetComboFull(r.Context(), r.PathValue("name"), in.Full))
+}
+
+// decode reads a small JSON body; false means the error answer is written.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
+		return false
+	}
+	return true
+}
+
+// writeResult answers a state edit: 409 while maintain-combos runs.
+func writeResult(w http.ResponseWriter, err error) {
+	switch {
 	case errors.Is(err, mcpserver.ErrBusy):
 		writeErr(w, http.StatusConflict, err)
 	case err != nil:
@@ -169,6 +216,88 @@ func (o Options) setCombo(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (o Options) setAgent(w http.ResponseWriter, r *http.Request) {
+	if !o.AllowWrite {
+		writeErr(w, http.StatusForbidden, errors.New("read-only: start 9routermcp with -allow-write"))
+		return
+	}
+	var in struct {
+		Agent bool `json:"agent"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	writeResult(w, o.Deps.SetComboAgent(r.Context(), r.PathValue("name"), in.Agent, o.AgentCombos))
+}
+
+func (o Options) startRun(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !in.DryRun && !o.AllowWrite {
+		writeErr(w, http.StatusForbidden, errors.New("read-only: only a dry run is allowed without -allow-write"))
+		return
+	}
+	run := o.run
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.running() {
+		writeErr(w, http.StatusConflict, errors.New("a run is already going"))
+		return
+	}
+	progress := &mcpserver.Progress{}
+	run.dryRun, run.started, run.progress, run.last = in.DryRun, time.Now(), progress, nil
+	go func() {
+		// not the request's context: the run outlives it; a full run takes a minute or two
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		last := mcpserver.LastRun{Started: run.started}
+		var err error
+		last.MaintainReport, err = o.Deps.MaintainCombos(ctx, mcpserver.MaintainOpts{Agent: o.AgentCombos, DryRun: in.DryRun, NoWait: true, Progress: progress})
+		if err != nil {
+			last.Error = err.Error()
+		}
+		last.Finished = time.Now()
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		run.last = &last
+	}()
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (o Options) runStatus(w http.ResponseWriter, _ *http.Request) {
+	run := o.run
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	out := map[string]any{"running": run.running(), "dry_run": run.dryRun, "write": o.AllowWrite, "last": run.last}
+	if !run.started.IsZero() {
+		out["done"], out["total"] = run.progress.Done.Load(), run.progress.Total.Load()
+	}
+	writeJSON(w, out)
+}
+
+func (o Options) testModel(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Model string `json:"model"`
+		Tools bool   `json:"tools"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Model == "" || len(in.Model) > 200 || strings.ContainsFunc(in.Model, unicode.IsSpace) {
+		writeErr(w, http.StatusBadRequest, errors.New("model: one id such as cc/claude-sonnet-5"))
+		return
+	}
+	writeJSON(w, o.Deps.TestModel(r.Context(), in.Model, in.Tools))
+}
+
+func (o Options) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, o.Deps.Health(r.Context()))
 }
 
 func (o Options) audit(w http.ResponseWriter, _ *http.Request) {

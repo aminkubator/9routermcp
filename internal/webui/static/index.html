@@ -11,7 +11,8 @@
 <header>
   <h1>9routermcp</h1>
   <nav id="tabs" hidden>
-    <button data-tab="providers" aria-pressed="true">Provider</button>
+    <button data-tab="status" aria-pressed="true">Status</button>
+    <button data-tab="providers" aria-pressed="false">Provider</button>
     <button data-tab="combos" aria-pressed="false">Combo</button>
     <button data-tab="audit" aria-pressed="false">Audit</button>
     <button id="logout" type="button">Keluar</button>
@@ -24,6 +25,7 @@
     <input id="token" type="password" autocomplete="current-password" required>
     <button type="submit">Masuk</button>
   </form>
+  <section id="status" hidden></section>
   <section id="providers" hidden></section>
   <section id="combos" hidden></section>
   <section id="audit" hidden></section>

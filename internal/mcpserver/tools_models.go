@@ -7,13 +7,11 @@ package mcpserver
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -375,10 +373,8 @@ func (d Deps) Counts(ctx context.Context) (Counts, error) {
 	if err != nil {
 		return Counts{}, err
 	}
-	var last lastCheck
-	if b, err := os.ReadFile(filepath.Join(d.StateDir, lastCheckFile)); err == nil {
-		_ = json.Unmarshal(b, &last) // missing or bad file: no working counts
-	}
+	var last LastCheck
+	_ = readJSON(filepath.Join(d.StateDir, lastCheckFile), &last) // missing or bad file: no working counts
 	out := Counts{CheckedAt: last.CheckedAt, Providers: map[string][2]int{}, Names: map[string]string{}}
 	for _, m := range served {
 		if m.OwnedBy == "combo" {
