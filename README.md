@@ -153,7 +153,9 @@ reset) dimasukkan kembali. Daftar lengkap per combo disimpan di
 
 Combo bernama `Valid-*` **dibuat ulang otomatis** dari semua model yang dilayani:
 `Valid-All` = semua model yang lolos, `Valid-<alias provider>` per provider (dibuat
-begitu provider punya ≥2 model lolos). Provider baru otomatis dapat combo sendiri
+begitu provider punya ≥2 model lolos, lalu tetap dirawat walau tinggal 1), dan
+`Valid-Uncensored` = model lolos yang id-nya memuat `uncensored`/`abliterated`
+(dibuat walau baru 1 model). Combo yang semua modelnya gagal dibiarkan. Provider baru otomatis dapat combo sendiri
 paling lambat 1 jam kemudian. Jangan menamai combo buatan sendiri `Valid-…`: isinya
 akan ditimpa. Satu kali jalan menguji semua model (±340, ±1 menit).
 Perubahan tercatat di audit log; hasil: `journalctl --user -u 9routermcp-combos`.

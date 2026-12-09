@@ -7,9 +7,12 @@ package mcpserver
 // diffing the combo against what was last written.
 //
 // Combos named "Valid-*" are generated instead: Valid-All holds every served
-// model that works, Valid-<provider alias> those of one provider (created once
-// a provider has 2 working models). They are rewritten each run, so new
-// providers show up without any setup.
+// model that works (created with 1), Valid-<provider alias> those of one
+// provider (created once a provider has 2 working models, then kept with 1;
+// none for a provider aliased "Uncensored"), Valid-Uncensored the working
+// models with "uncensored" or "abliterated" in their id (created with 1).
+// They are rewritten each run, so new providers show up without any setup; one
+// with no working model left keeps its last list.
 //
 // Agent combos (agentCombos) also need a real tool call from every member,
 // and gain the strong tool-capable models of providers they do not have yet.
@@ -36,6 +39,7 @@ import (
 
 const (
 	autoPrefix    = "Valid-"
+	uncensored    = autoPrefix + "Uncensored"
 	stateFile     = "combos.json"
 	lastCheckFile = "lastcheck.json"
 	lastRunFile   = "lastrun.json"
@@ -250,9 +254,9 @@ func (d Deps) maintain(ctx context.Context, o MaintainOpts) (MaintainReport, err
 		}
 	}
 
-	for name, want := range generated(res.Working, isServed) {
+	for name, want := range generated(res.Working, isServed, list) {
 		cur := findCombo(list, name)
-		if (cur == nil && len(want) < 2) || (cur != nil && slices.Equal(want, cur.Models)) {
+		if cur != nil && slices.Equal(want, cur.Models) {
 			continue
 		}
 		rep.Changed[name] = want
@@ -306,24 +310,32 @@ func strongName(id string) bool {
 }
 
 // generated builds the Valid-* combos from the working served models.
-func generated(working map[string][]string, served map[string]bool) map[string][]string {
+func generated(working map[string][]string, served map[string]bool, existing []combo) map[string][]string {
 	out := map[string][]string{}
-	var all []string
+	var all, unc []string
 	aliases := slices.Sorted(maps.Keys(working))
 	for _, alias := range aliases {
 		var l []string
 		for _, m := range working[alias] {
 			if served[m] { // skips nested combo names that combos reference
 				l = append(l, m)
+				// shortcut: matches the id only, a model uncensored without saying so is missed; add a list if one shows up.
+				if has(m, "uncensored") || has(m, "abliterat") {
+					unc = append(unc, m)
+				}
 			}
 		}
-		if len(l) > 0 && comboNameRe.MatchString(autoPrefix+alias) {
-			out[autoPrefix+alias] = l
+		name := autoPrefix + alias
+		if (len(l) > 1 || len(l) == 1 && findCombo(existing, name) != nil) && comboNameRe.MatchString(name) && name != uncensored {
+			out[name] = l
 		}
 		all = append(all, l...)
 	}
 	if len(all) > 0 {
 		out[autoPrefix+"All"] = all
+	}
+	if len(unc) > 0 {
+		out[uncensored] = unc
 	}
 	return out
 }

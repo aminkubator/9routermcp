@@ -550,3 +550,19 @@ func TestMergeStateOrder(t *testing.T) {
 		t.Fatalf("reorder: %v", got.Full)
 	}
 }
+
+func TestGeneratedUncensored(t *testing.T) {
+	working := map[string][]string{"yt": {"yt/a-uncensored", "yt/b"}, "hf": {"hf/x-Abliterated-70b", "hf/off"}, "Uncensored": {"Uncensored/p", "Uncensored/q"}}
+	served := map[string]bool{"yt/a-uncensored": true, "hf/x-Abliterated-70b": true, "Uncensored/p": true, "Uncensored/q": true}
+	got := generated(working, served, []combo{{Name: "Valid-yt"}})
+	want := map[string][]string{
+		// Valid-yt kept with 1 because it exists; Valid-hf (1, new) is not created;
+		// the provider aliased Uncensored gets no combo of its own (same name)
+		"Valid-yt":  {"yt/a-uncensored"},
+		"Valid-All": {"Uncensored/p", "Uncensored/q", "hf/x-Abliterated-70b", "yt/a-uncensored"},
+		uncensored:  {"Uncensored/p", "Uncensored/q", "hf/x-Abliterated-70b", "yt/a-uncensored"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("generated = %v", got)
+	}
+}
