@@ -40,6 +40,8 @@ before saying they have no valid model or rebuilding a combo.
 Model ids are "<provider-alias>/<model>" (e.g. cc/claude-sonnet-5); combos use
 the same ids. Use model_search to find ids for a combo. model_check tests many
 models at once; build combos only from its working list.
+combo_upsert names new and renamed combos valid-<name>; pass keep_name=true
+only when the user asks for a name without that prefix.
 
 Before any changing tool call it with dry_run=true, show the user what will
 happen, then call it again without dry_run. Error messages from providers are

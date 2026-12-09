@@ -28,7 +28,7 @@ Kerangka meniru `osmcp`/`wazuhmcp`: satu `tools_<domain>.go` per domain, anotasi
 | `model_check` | selalu | tes banyak model sekaligus (semua model aktif, per provider/query, isi combo, atau daftar) → `working` per provider + `failed` beserta alasannya; ±1 menit untuk ~220 model, 4 tes paralel per provider. `tools: true` = juga wajib tool call sungguhan (pilih model untuk agent) |
 | `combo_list`, `routing_settings` | selalu | combo + strategi; strategi default & sticky limit |
 | `usage_stats` | selalu | statistik pemakaian per periode |
-| `combo_upsert`, `combo_delete` | `-allow-write` | buat/ubah/rename combo + strategi (`fallback/round-robin/smart/fusion`) + model juri fusion (`judge_model`); memperingatkan model yang tidak dilayani |
+| `combo_upsert`, `combo_delete` | `-allow-write` | buat/ubah/rename combo + strategi (`fallback/round-robin/smart/fusion`) + model juri fusion (`judge_model`); memperingatkan model yang tidak dilayani; combo baru dan nama baru (rename) diberi prefix `valid-` kecuali `keep_name:true`; rename ikut memindahkan state combo |
 | `model_toggle` | `-allow-write` | disable/enable model |
 | `provider_update` | `-allow-write` | aktif/nonaktifkan koneksi, prioritas, default model |
 | `cooldown_clear` | `-allow-write` | lepas cooldown model |

@@ -245,7 +245,9 @@ func TestActiveModelsAndOverview(t *testing.T) {
 }
 
 func TestComboUpsert(t *testing.T) {
-	h := newHarness(t, Deps{AllowWrite: true})
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "combos.json"), []byte(`{"old":{"full":["pruned/m","cc/claude-opus-5"],"applied":["cc/claude-opus-5"]}}`), 0o600)
+	h := newHarness(t, Deps{AllowWrite: true, StateDir: dir})
 	if _, e := h.call(t, "combo_upsert", map[string]any{"name": "bad name", "models": []string{"x"}}); !strings.Contains(e, "invalid") {
 		t.Fatalf("bad name: %q", e)
 	}
@@ -262,29 +264,44 @@ func TestComboUpsert(t *testing.T) {
 		t.Fatal(e)
 	}
 	w := h.fake.writes()
-	if len(w) != 2 || !strings.HasPrefix(w[0], "POST /api/combos ") || !strings.Contains(w[1], `"fast2":{"fallbackStrategy":"round-robin"}`) ||
+	// a new combo gets the valid- prefix
+	if len(w) != 2 || !strings.HasPrefix(w[0], `POST /api/combos {"models":["cc/claude-sonnet-5","typo/model"],"name":"valid-fast2"}`) ||
+		!strings.Contains(w[1], `"valid-fast2":{"fallbackStrategy":"round-robin"}`) ||
 		!strings.Contains(w[1], `"old":{"fallbackStrategy":"round-robin","x":1}`) {
 		t.Fatalf("writes = %v", w)
 	}
-	// rename keeps the old combo's extra strategy fields under the new name
+	// rename (prefixed) keeps the old combo's extra strategy fields and its state under the new name
 	if _, e := h.call(t, "combo_upsert", map[string]any{"name": "old", "rename_to": "older", "models": []string{"cc/claude-opus-5"}}); e != "" {
 		t.Fatal(e)
 	}
 	w = h.fake.writes()
-	if !strings.HasPrefix(w[2], "PUT /api/combos/id-old ") || !strings.Contains(w[3], `"older":{"fallbackStrategy":"round-robin","x":1}`) || strings.Contains(w[3], `"old":`) {
+	if !strings.HasPrefix(w[2], `PUT /api/combos/id-old {"models":["cc/claude-opus-5"],"name":"valid-older"}`) ||
+		!strings.Contains(w[3], `"valid-older":{"fallbackStrategy":"round-robin","x":1}`) || strings.Contains(w[3], `"old":`) {
 		t.Fatalf("rename writes = %v", w[2:])
 	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "combos.json")); !strings.Contains(string(b), `"valid-older": {
+    "full": [
+      "pruned/m",`) || strings.Contains(string(b), `"old"`) {
+		t.Fatalf("state = %s", b)
+	}
 	// judge alone updates the entry, keeping the strategy
-	if _, e := h.call(t, "combo_upsert", map[string]any{"name": "older", "models": []string{"cc/claude-opus-5"}, "judge_model": "cc/claude-sonnet-5"}); e != "" {
+	if _, e := h.call(t, "combo_upsert", map[string]any{"name": "valid-older", "models": []string{"cc/claude-opus-5"}, "judge_model": "cc/claude-sonnet-5"}); e != "" {
 		t.Fatal(e)
 	}
 	w = h.fake.writes()
-	if !strings.Contains(w[5], `"older":{"fallbackStrategy":"round-robin","judgeModel":"cc/claude-sonnet-5","x":1}`) {
+	if !strings.Contains(w[5], `"valid-older":{"fallbackStrategy":"round-robin","judgeModel":"cc/claude-sonnet-5","x":1}`) {
 		t.Fatalf("judge writes = %v", w[4:])
 	}
+	// keep_name skips the prefix
+	if _, e := h.call(t, "combo_upsert", map[string]any{"name": "plain", "keep_name": true, "models": []string{"cc/claude-opus-5"}}); e != "" {
+		t.Fatal(e)
+	}
+	if w = h.fake.writes(); !strings.Contains(w[6], `"name":"plain"`) {
+		t.Fatalf("keep_name writes = %v", w[6:])
+	}
 	log, _ := os.ReadFile(h.audit)
-	if n := strings.Count(string(log), `"tool":"combo_upsert"`); n != 4 {
-		t.Errorf("audit entries = %d, want 4:\n%s", n, log)
+	if n := strings.Count(string(log), `"tool":"combo_upsert"`); n != 5 {
+		t.Errorf("audit entries = %d, want 5:\n%s", n, log)
 	}
 }
 

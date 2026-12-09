@@ -22,6 +22,17 @@ var (
 	strategies  = []string{"fallback", "round-robin", "smart", "fusion"}
 )
 
+// newPrefix marks combos this server creates or renames (user's wish); keep_name skips it.
+// Lowercase on purpose: "Valid-" (autoPrefix) is reserved for the generated combos.
+const newPrefix = "valid-"
+
+func withPrefix(name string) string {
+	if strings.HasPrefix(strings.ToLower(name), newPrefix) {
+		return name
+	}
+	return newPrefix + name
+}
+
 type combo struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
@@ -57,6 +68,7 @@ type comboUpsertArgs struct {
 	Strategy string   `json:"strategy,omitempty" jsonschema:"fallback, round-robin, smart or fusion; empty keeps the current one"`
 	Judge    string   `json:"judge_model,omitempty" jsonschema:"fusion only: model that merges the answers; empty keeps the current one"`
 	RenameTo string   `json:"rename_to,omitempty" jsonschema:"new name for an existing combo"`
+	KeepName bool     `json:"keep_name,omitempty" jsonschema:"use name / rename_to exactly as given; set only when the user asks for a name without the valid- prefix"`
 	DryRun   bool     `json:"dry_run,omitempty" jsonschema:"only show what would change"`
 }
 
@@ -106,17 +118,26 @@ func addComboTools(s *mcp.Server, d Deps) {
 	}
 	addTool(s, &mcp.Tool{
 		Name:        "combo_upsert",
-		Description: "Create a combo or replace its model list; optionally set its strategy or rename it. Warns about models 9router does not serve. Use dry_run=true first.",
+		Description: "Create a combo or replace its model list; optionally set its strategy or rename it. New combos and new names get the valid- prefix unless keep_name=true. Warns about models 9router does not serve. Use dry_run=true first.",
 		Annotations: changing(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a comboUpsertArgs) (*mcp.CallToolResult, comboUpsertOut, error) {
-		if err := validateCombo(a); err != nil {
-			return nil, comboUpsertOut{}, err
-		}
 		list, err := d.combos(ctx)
 		if err != nil {
 			return nil, comboUpsertOut{}, err
 		}
 		cur := findCombo(list, a.Name)
+		if !a.KeepName {
+			if cur == nil {
+				a.Name = withPrefix(a.Name)
+				cur = findCombo(list, a.Name)
+			}
+			if a.RenameTo != "" {
+				a.RenameTo = withPrefix(a.RenameTo)
+			}
+		}
+		if err := validateCombo(a); err != nil {
+			return nil, comboUpsertOut{}, err
+		}
 		if cur == nil && a.RenameTo != "" {
 			return nil, comboUpsertOut{}, fmt.Errorf("combo %q does not exist, cannot rename", a.Name)
 		}
@@ -148,6 +169,14 @@ func addComboTools(s *mcp.Server, d Deps) {
 		}
 
 		err = d.change("combo_upsert", a, a.DryRun, func() error {
+			if a.RenameTo != "" {
+				// held across the rename so a maintain run cannot see the new name without its state
+				unlock, err := lockState(d.StateDir, false)
+				if err != nil {
+					return err
+				}
+				defer unlock()
+			}
 			body := map[string]any{"name": final, "models": a.Models}
 			method, path := http.MethodPost, "/api/combos"
 			if cur != nil {
@@ -158,6 +187,11 @@ func addComboTools(s *mcp.Server, d Deps) {
 				return err
 			}
 			out.Result = saved
+			if a.RenameTo != "" {
+				if err := d.renameState(a.Name, final); err != nil {
+					return err
+				}
+			}
 			if a.Strategy == "" && a.Judge == "" && a.RenameTo == "" {
 				return nil
 			}

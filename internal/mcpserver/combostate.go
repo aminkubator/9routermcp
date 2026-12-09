@@ -105,6 +105,18 @@ func (d Deps) SetComboAgent(ctx context.Context, name string, agent bool, envAge
 	})
 }
 
+// renameState moves a renamed combo's state (pruned and dropped models) to its
+// new name; the caller holds the state lock.
+func (d Deps) renameState(from, to string) error {
+	state, err := d.readState()
+	if err != nil || state[from] == nil {
+		return err
+	}
+	state[to] = state[from]
+	delete(state, from)
+	return writeJSON(filepath.Join(d.StateDir, stateFile), state)
+}
+
 // editState changes one combo's state under the lock shared with maintain-combos.
 func (d Deps) editState(ctx context.Context, name, tool string, params any, edit func(*comboState) error) error {
 	unlock, err := lockState(d.StateDir, false)
