@@ -9,4 +9,5 @@ After=network-online.target
 Type=oneshot
 EnvironmentFile=%h/.config/9routermcp/9routermcp.env
 ExecStart=%h/.local/bin/9routermcp maintain-combos
-TimeoutStartSec=10min
+# A full run tests ~2700 models: ~7 min normally, longer right after boot.
+TimeoutStartSec=30min
